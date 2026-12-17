@@ -1,13 +1,12 @@
-Theme Songs v0.4.0
+Theme Songs v0.4.1
 
-Anime seasons are mapped with animap first, so more seasons find their AnimeThemes openings and endings.
+Files Silo never scans no longer stop an item from getting its theme.
 
-- [animap](https://github.com/cplieger/animap) is now the first source for which AniDB anime a TVDB season holds. It lists every anime whose episodes land on the season, in episode order, and season 0 also gets the anime whose specials land there. On the December 7 release it maps 1,443 TVDB seasons that AniBridge and Anime-Lists don't, and settles 34 they left ambiguous, such as Monogatari's fourth and fifth seasons.
-- AniBridge and Anime-Lists stay as fallbacks. They answer as before for every season animap has nothing for, and for series with only a TMDB ID. Shoko VFS file names and `manual_mappings` still come first.
-- animap is checked once every `mapping_update_hours` (24 by default). The plugin downloads the file, about 11 MB, only when a new release is out, checks it against its published SHA-256, and keeps the last good copy in its state directory. The new `animap_url` setting points it at another copy.
-- The Theme Songs page shows the animap release in use, how old it is and the last update error, along with AniBridge and Anime-Lists update failures.
+- A leftover macOS `._` file beside the episodes, or a video in `@eaDir`, `#recycle`, `@Recycle`, `$RECYCLE.BIN` or `__MACOSX`, made the plugin refuse the whole item as holding an unknown video. The plugin now ignores the hidden files and folders Silo's scanner ignores. Any other video Silo does not list still holds the item back.
+- The Theme Songs page now says that the plugin runs after library scans and on its Scheduled Tasks schedule, daily at 04:37 unless you changed it.
+- `golang.org/x/net` is updated to v0.65.0, which fixes known vulnerabilities.
 
-Nothing needs to be changed after upgrading. The next full run downloads animap and picks up the newly mapped seasons. For a run right away, choose **Download now** on the Theme Songs page.
+Nothing needs to be changed after upgrading. The next full run picks up the items that were held back.
 
 Requires a Silo server from October 21, 2026 or later; older servers refuse plugins that declare a default schedule.
 
