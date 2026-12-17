@@ -155,6 +155,47 @@ func video(path string) bool {
 	return false
 }
 
+// skippedDirs holds the NAS and OS housekeeping folders Silo never scans, in
+// lower case.
+var skippedDirs = map[string]bool{
+	"@recycle":     true,
+	"@eadir":       true,
+	"#recycle":     true,
+	"$recycle.bin": true,
+	"__macosx":     true,
+}
+
+// skipped reports whether Silo's scanner leaves out a file or folder with
+// this name below a library root: anything hidden, such as the "._" files
+// macOS writes beside every file it copies to a share, and the skippedDirs
+// folders with all they hold. What Silo never catalogs is not an unknown
+// video. This mirrors SkippedDirName and SkippedFileName in Silo's scanner.
+func skipped(name string, dir bool) bool {
+	return strings.HasPrefix(name, ".") || dir && skippedDirs[strings.ToLower(name)]
+}
+
+// skippedBelow reports whether Silo's scanner leaves out the file at path
+// because of its name or that of a folder between it and its library root.
+func skippedBelow(roots []string, path string) bool {
+	root := ""
+	for _, r := range roots {
+		if Within(r, path) && len(r) > len(root) {
+			root = r
+		}
+	}
+	rel, e := filepath.Rel(root, path)
+	if root == "" || e != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		if skipped(part, i < len(parts)-1) {
+			return true
+		}
+	}
+	return false
+}
+
 // UnknownSymlinkError reports a symlink beneath a media owner that is not
 // one of the item's catalog files. Resolve never follows it. The caller may
 // read the item's files again: a media server that adds symlinks, such as
@@ -179,6 +220,10 @@ func (p Policy) Resolve(inv siloapi.Inventory, item siloapi.Item, season *siloap
 		return nil, errors.New(reason)
 	}
 	for _, f := range inv.Unmatched[item.ID] {
+		// Silo versions that cataloged hidden files can still list them.
+		if skippedBelow(inv.Library.Paths, f.Path) {
+			continue
+		}
 		// Silo keeps rows for deleted files, such as a release replaced by an
 		// upgrade. A file that is gone cannot be an extra in the folder.
 		if local, e := p.Local(f.Path); e == nil {
@@ -300,6 +345,12 @@ func (p Policy) Resolve(inv siloapi.Inventory, item siloapi.Item, season *siloap
 		if e = filepath.WalkDir(local, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if path != local && skipped(d.Name(), d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if d.Type()&os.ModeSymlink != 0 {
 				// Symlinked catalog media is common with debrid and rclone

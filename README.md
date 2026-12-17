@@ -101,6 +101,8 @@ animap publishes a release about once a week. Every `mapping_update_hours` (24 b
 
 Use separate movie or series folders, with `Season NN` or `Specials` folders inside series. Anime season themes go into those season folders. Media files may be symlinks, but the plugin never writes to a media folder that holds any other symlink. When it finds one, it reads the item's files from Silo again, since tools such as Shoko's VFS add episode symlinks during a long run. If Silo still does not list the symlink, the item is deferred and the next run checks it again.
 
+A folder that holds a video Silo does not list for the item is left alone, since the plugin cannot tell what the video is. Files and folders Silo never scans do not count: hidden ones, whose names start with a dot, such as the `._` files macOS writes to network shares, and the `@eaDir`, `#recycle`, `@Recycle`, `$RECYCLE.BIN` and `__MACOSX` folders.
+
 ### How Silo runs the plugin
 
 - Silo adds **Download Theme Songs** to **Scheduled Tasks** when the plugin is installed, and runs it every day at 04:37 in the Silo server's time zone (its `TZ`, UTC in Silo's container) until you change its schedule with **Edit Schedule**. A schedule you set yourself is kept when the plugin is updated. Silo's task finishes after 10 seconds while the run continues, so the task's run time is wrong; the Theme Songs page shows progress and the result.

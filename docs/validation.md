@@ -58,7 +58,7 @@ Revalidation before publication and during Reconcile previously read the whole l
 
 ## One plugin with automatic runs in v0.2.0
 
-On 2026-10-31 the plugin ran in Silo's `ghcr.io/silo-server/silo-server:aio` image built from the commit recorded in [compatibility.json](compatibility.json), with SDK v0.32.0. That commit differs from Silo's main branch of the same day only in scanner probe and book code. The fixture held one movie and two series, matched through `{tmdb-…}` and `{tvdb-…}` folder names, and the plugin binary was installed through the native upload API.
+On 2026-10-31 the plugin ran in Silo's `ghcr.io/silo-server/silo-server:aio` image built from commit e0514dd01ce862f1dbd59a611617c15d52808db7, with SDK v0.32.0. That commit differs from Silo's main branch of the same day only in scanner probe and book code. The fixture held one movie and two series, matched through `{tmdb-…}` and `{tvdb-…}` folder names, and the plugin binary was installed through the native upload API.
 
 - Before any settings were saved, opening the plugin's page started it. Configure succeeded and the page showed the setup step with links to API Keys and the settings.
 - The settings form came through with its four sections, the collapsed Advanced section, defaults and the AnimeThemes switches' conditions. Saving only the API key stored the defaults and dropped the blank fields.
@@ -124,3 +124,12 @@ animap is now the first mapping source for TVDB seasons, ahead of AniBridge and 
 - 483 seasons animap has nothing for keep their current answer, 469 from AniBridge and 14 from Anime-Lists. The fallbacks answer unfiltered, even with anime that animap places on another season or states are not on TheTVDB, since a missing theme is worse than a doubtful one.
 
 Fixture tests cover two anime on one season in episode order, a target on another series, an Anime-Lists default, specials on season 0, a manual mapping winning, AniBridge and Anime-Lists answering unfiltered where animap places nothing, a missing or unreadable copy falling back to AniBridge, the release tag check, a checksum mismatch keeping the held copy, the `ETag` check for another URL, one check per interval across restarts, and refused files.
+
+## Current Silo and SDK v0.40.0
+
+On 2026-12-16 the plugin was checked against the commits recorded in [compatibility.json](compatibility.json). This was a check of the contract, not a hosted run: no library was scanned and no theme was downloaded.
+
+- Silo's own manifest validation accepted `manifest.json`, read the daily 04:37 default schedule, and its plugin host started the linux/amd64 binary.
+- Every `/api/v2` endpoint, parameter and response field the plugin uses is in Silo's `contracts/api/v2/openapi.json`, and none is deprecated.
+- Silo stopped cataloging hidden files, such as macOS `._` files, on 2026-12-13 (Silo-Server/silo-server#5931). The resolver refused a whole item as holding an unknown video when one was left beside the episodes, or when a video was in `@eaDir`, `#recycle` or another folder Silo never scans. It now skips what Silo's scanner skips; tests cover each name and that other unknown videos are still refused.
+- The race suite passed with FFmpeg present, and govulncheck found nothing after `golang.org/x/net` moved to v0.65.0.

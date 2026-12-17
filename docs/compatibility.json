@@ -1,12 +1,12 @@
 {
-  "sdk_version": "v0.32.0",
-  "sdk_commit": "51ef17caac609cd597d2812391ee5059b8522438",
-  "server_contract_commit": "e0514dd01ce862f1dbd59a611617c15d52808db7",
+  "sdk_version": "v0.40.0",
+  "sdk_commit": "e768ee6f7e1c563bd186a999dcfde7b21c26b617",
+  "server_contract_commit": "ae2ac8ee3673437e9cee8e85d50541333ba18db4",
   "owner_protocol": 1,
   "platforms": [
     "linux/amd64",
     "linux/arm64"
   ],
-  "validated_on": "2026-10-31",
+  "validated_on": "2026-12-16",
   "validation_report": "validation.md"
 }

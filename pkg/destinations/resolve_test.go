@@ -258,3 +258,53 @@ func TestDeletedUnmatchedFilesAreIgnored(t *testing.T) {
 		t.Fatalf("present unmatched file accepted: %v", e)
 	}
 }
+
+// Silo does not catalog hidden files or housekeeping folders, so videos there
+// must not refuse the show. Anything else unknown still does.
+func TestFilesSiloSkipsAreNotUnknownVideos(t *testing.T) {
+	for name, accepted := range map[string]bool{
+		"._Show.mkv":                 true,
+		"Season 02/._b.mkv":          true,
+		"Season 02/.hidden.mkv":      true,
+		"__MACOSX/b.mkv":             true,
+		"Season 02/@eaDir/b.mkv":     true,
+		"#recycle/b.mkv":             true,
+		"@Recycle/deep/b.mkv":        true,
+		"$RECYCLE.BIN/b.mkv":         true,
+		".recycle/b.mkv":             true,
+		"Season 02/unknown.mkv":      false,
+		"recycle/b.mkv":              false,
+		"Season 02/__macosx.mkv":     false,
+		"Season 02/extras/@b/._.mkv": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, inv, item := fixture(t)
+			path := filepath.Join(inv.Library.Paths[0], "Show", name)
+			if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.WriteFile(path, nil, 0644); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := p.Resolve(inv, item, nil); (e == nil) != accepted {
+				t.Fatalf("on disk: error = %v, want accepted = %v", e, accepted)
+			}
+			// Silo may list the file for the item without cataloging it.
+			inv.Unmatched = map[string][]siloapi.File{item.ID: {{ID: "x", LibraryID: "1", Path: path}}}
+			if _, e := p.Resolve(inv, item, nil); (e == nil) != accepted {
+				t.Fatalf("listed: error = %v, want accepted = %v", e, accepted)
+			}
+		})
+	}
+}
+
+// The folder Silo scans as a library root is read whatever its name.
+func TestHiddenLibraryRootIsNotSkipped(t *testing.T) {
+	roots := []string{"/mnt/.media"}
+	if skippedBelow(roots, "/mnt/.media/Show/a.mkv") {
+		t.Fatal("skipped a file because of its library root's name")
+	}
+	if !skippedBelow(roots, "/mnt/.media/Show/._a.mkv") {
+		t.Fatal("kept a hidden file")
+	}
+}
