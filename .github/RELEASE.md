@@ -1,10 +1,10 @@
-Theme Songs v0.4.1
+Theme Songs v0.4.2
 
-Files Silo never scans no longer stop an item from getting its theme.
+The plugin now judges unknown videos the way Silo's scanner does, and says when the profile it reads as cannot see some titles.
 
-- A leftover macOS `._` file beside the episodes, or a video in `@eaDir`, `#recycle`, `@Recycle`, `$RECYCLE.BIN` or `__MACOSX`, made the plugin refuse the whole item as holding an unknown video. The plugin now ignores the hidden files and folders Silo's scanner ignores. Any other video Silo does not list still holds the item back.
-- The Theme Songs page now says that the plugin runs after library scans and on its Scheduled Tasks schedule, daily at 04:37 unless you changed it.
-- `golang.org/x/net` is updated to v0.65.0, which fixes known vulnerabilities.
+- Only the containers Silo catalogs count as video. DVD VOBs, disc images, `.strm` files and the clips in a Blu-ray `BDMV/STREAM` folder no longer stop an item from getting its theme, and an uncataloged `.flv`, `.mts`, `.ogv` or other video Silo reads now holds the item back like any other.
+- Silo's `.nomedia`, `.ignore` and `.siloignore` files are honoured with Silo's rules, so a video they exclude no longer counts as unknown. An item whose own folder they exclude gets no themes, since Silo would never find them.
+- Silo hides titles from a profile that has a content rating limit, an advisory age limit or, on current Silo, excluded tags. Those titles get no themes, and each run's report on the Theme Songs page now names the limits of the profile the plugin reads the catalog as.
 
 Nothing needs to be changed after upgrading. The next full run picks up the items that were held back.
 
