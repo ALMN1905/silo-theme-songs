@@ -493,3 +493,36 @@ func TestInventoryRefusesFileClaimedByTwoSeasons(t *testing.T) {
 		t.Fatalf("want ambiguous membership error, got %v", e)
 	}
 }
+
+// The limits come from the configured profile, or the primary one, and a
+// profile Silo does not list has none to report.
+func TestProfileLimits(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/profiles" || r.Header.Get("X-Profile-Id") != "" {
+			t.Errorf("unexpected request %s with profile %q", r.URL.Path, r.Header.Get("X-Profile-Id"))
+		}
+		fmt.Fprint(w, `{"items":[{"id":"child","name":"Kid","is_primary":false,"excluded_tags":["gore"],"max_content_rating":"PG","max_advisory_age":8},{"id":"main","name":"Main","is_primary":true,"excluded_tags":[],"max_content_rating":"","max_advisory_age":null}]}`)
+	}))
+	defer s.Close()
+	for _, tc := range []struct {
+		profile string
+		ok      bool
+		want    ProfileLimits
+	}{
+		{"", true, ProfileLimits{Name: "Main", ExcludedTags: []string{}}},
+		{"child", true, ProfileLimits{Name: "Kid", ExcludedTags: []string{"gore"}, MaxContentRating: "PG", MaxAdvisoryAge: 8}},
+		{"gone", false, ProfileLimits{}},
+	} {
+		c, err := New(s.URL, "key", tc.profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := c.ProfileLimits(context.Background())
+		if err != nil || ok != tc.ok || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("profile %q: %+v %v %v, want %+v %v", tc.profile, got, ok, err, tc.want, tc.ok)
+		}
+		if got.Any() != (tc.profile == "child") {
+			t.Fatalf("profile %q: Any = %v", tc.profile, got.Any())
+		}
+	}
+}

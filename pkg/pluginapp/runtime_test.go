@@ -1091,3 +1091,40 @@ func TestLibraryChangeWithoutNewItems(t *testing.T) {
 		}
 	}
 }
+
+// Silo hides titles from a profile by tag, rating or advisory age. The run
+// still completes and says why those titles get no themes.
+func TestProfileLimitsAreExplained(t *testing.T) {
+	ctx := context.Background()
+	silo := newFakeSilo(t, "movies")
+	silo.addMovie("movie:fixture", "Fixture")
+	silo.profile = map[string]any{"excluded_tags": []string{"gore", "kids-hidden"}, "max_content_rating": "PG-13", "max_advisory_age": 12}
+	s, cfg := newTestServer(t, silo, &fakeProvider{staged: stagedAudio(t)}, nil)
+	if e := s.ConfigureLocal(ctx, cfg); e != nil {
+		t.Fatal(e)
+	}
+	r := s.Execute(ctx, "sync", nil)
+	want := "The Silo profile Main, which Theme Songs reads the catalog as, cannot see titles tagged gore or kids-hidden, rated above PG-13, or with an advisory age above 12, so they get no themes. To include them, set Profile ID to a profile without these limits, or remove them from the profile."
+	if r.Downloaded != 1 || !slices.Contains(r.Notices, want) {
+		t.Fatalf("profile limits not explained: %+v", r)
+	}
+	silo.profile = map[string]any{"max_advisory_age": nil}
+	if r = s.Execute(ctx, "sync", nil); len(r.Notices) != 0 {
+		t.Fatalf("notice without limits: %+v", r.Notices)
+	}
+}
+
+func TestProfileLimitsNotice(t *testing.T) {
+	for _, tc := range []struct {
+		limits siloapi.ProfileLimits
+		want   string
+	}{
+		{siloapi.ProfileLimits{ExcludedTags: []string{"gore"}}, "The Silo profile Theme Songs reads the catalog as cannot see titles tagged gore, so they get no themes."},
+		{siloapi.ProfileLimits{Name: "Kid", ExcludedTags: []string{"a", "b", "c"}, MaxAdvisoryAge: 8}, "The Silo profile Kid, which Theme Songs reads the catalog as, cannot see titles tagged a, b or c, or with an advisory age above 8, so they get no themes."},
+		{siloapi.ProfileLimits{Name: "Kid", MaxContentRating: "PG"}, "The Silo profile Kid, which Theme Songs reads the catalog as, cannot see titles rated above PG, so they get no themes."},
+	} {
+		if got := profileLimitsNotice(tc.limits); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("notice = %q, want prefix %q", got, tc.want)
+		}
+	}
+}

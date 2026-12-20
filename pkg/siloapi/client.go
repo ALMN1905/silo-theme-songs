@@ -130,6 +130,54 @@ func (c *Client) profileID(ctx context.Context) (string, error) {
 	}
 	return "", errors.New("the API key's account has no primary profile; set profile_id")
 }
+
+// ProfileLimits are the limits Silo applies to the profile the plugin reads
+// the catalog as. Silo hides a title that breaks any of them from the
+// profile, with its seasons and episodes, so the plugin never sees it.
+type ProfileLimits struct {
+	Name             string
+	ExcludedTags     []string
+	MaxContentRating string
+	MaxAdvisoryAge   int
+}
+
+// Any reports whether the profile has a limit that hides titles.
+func (l ProfileLimits) Any() bool {
+	return len(l.ExcludedTags) > 0 || l.MaxContentRating != "" || l.MaxAdvisoryAge > 0
+}
+
+// ProfileLimits returns the limits of the profile the plugin reads the
+// catalog as. ok is false when Silo does not list that profile to the key.
+func (c *Client) ProfileLimits(ctx context.Context) (limits ProfileLimits, ok bool, err error) {
+	id, err := c.profileID(ctx)
+	if err != nil {
+		return ProfileLimits{}, false, err
+	}
+	var v struct {
+		Items []struct {
+			ID               string   `json:"id"`
+			Name             string   `json:"name"`
+			ExcludedTags     []string `json:"excluded_tags"`
+			MaxContentRating string   `json:"max_content_rating"`
+			MaxAdvisoryAge   *int     `json:"max_advisory_age"`
+		} `json:"items"`
+	}
+	if err := c.request(ctx, "/profiles", nil, "", &v); err != nil {
+		return ProfileLimits{}, false, err
+	}
+	for _, p := range v.Items {
+		if p.ID != id {
+			continue
+		}
+		limits = ProfileLimits{Name: p.Name, ExcludedTags: p.ExcludedTags, MaxContentRating: p.MaxContentRating}
+		if p.MaxAdvisoryAge != nil {
+			limits.MaxAdvisoryAge = *p.MaxAdvisoryAge
+		}
+		return limits, true, nil
+	}
+	return ProfileLimits{}, false, nil
+}
+
 func (c *Client) get(ctx context.Context, route string, q url.Values, out any) error {
 	profile, e := c.profileID(ctx)
 	if e != nil {

@@ -125,11 +125,20 @@ animap is now the first mapping source for TVDB seasons, ahead of AniBridge and 
 
 Fixture tests cover two anime on one season in episode order, a target on another series, an Anime-Lists default, specials on season 0, a manual mapping winning, AniBridge and Anime-Lists answering unfiltered where animap places nothing, a missing or unreadable copy falling back to AniBridge, the release tag check, a checksum mismatch keeping the held copy, the `ETag` check for another URL, one check per interval across restarts, and refused files.
 
-## Current Silo and SDK v0.40.0
+## Silo and SDK v0.40.0 on 2026-12-16
 
-On 2026-12-16 the plugin was checked against the commits recorded in [compatibility.json](compatibility.json). This was a check of the contract, not a hosted run: no library was scanned and no theme was downloaded.
+On 2026-12-16 the plugin was checked against Silo commit ae2ac8ee3673437e9cee8e85d50541333ba18db4 and SDK v0.40.0. This was a check of the contract, not a hosted run: no library was scanned and no theme was downloaded.
 
 - Silo's own manifest validation accepted `manifest.json`, read the daily 04:37 default schedule, and its plugin host started the linux/amd64 binary.
 - Every `/api/v2` endpoint, parameter and response field the plugin uses is in Silo's `contracts/api/v2/openapi.json`, and none is deprecated.
 - Silo stopped cataloging hidden files, such as macOS `._` files, on 2026-12-13 (Silo-Server/silo-server#5931). The resolver refused a whole item as holding an unknown video when one was left beside the episodes, or when a video was in `@eaDir`, `#recycle` or another folder Silo never scans. It now skips what Silo's scanner skips; tests cover each name and that other unknown videos are still refused.
 - The race suite passed with FFmpeg present, and govulncheck found nothing after `golang.org/x/net` moved to v0.65.0.
+
+## Current Silo and SDK v0.40.0
+
+On 2026-12-20 the plugin was checked against the commits recorded in [compatibility.json](compatibility.json), Silo's main branch that day, by reading Silo's code. As before, this was a check of the contract, not a hosted run.
+
+- Silo still pins SDK v0.40.0. `manifest.json` passes the SDK's manifest validation and Silo's own checks, and every endpoint, parameter and response field the plugin uses is unchanged, as is the `catalog.library.changed` event.
+- Since 2026-12-19 (Silo-Server/silo-server@06d028e) a profile can exclude custom tags, and Silo hides titles carrying them from that profile, the primary one included, as it already did for content rating and advisory age limits. Those titles never reached the plugin and silently got no themes. Each run now reads the profile's `excluded_tags`, `max_content_rating` and `max_advisory_age` and says in its report which titles the profile cannot see.
+- The resolver counted `.vob`, `.iso` and `.strm` files as unknown videos, though Silo catalogs none of them, and missed `.3gp`, `.3g2`, `.f4v`, `.divx`, `.mts`, `.asf`, `.flv`, `.ogv` and `.ogm`, which it does. It now uses Silo's list of video containers and, like Silo, leaves out clips in a Blu-ray `BDMV/STREAM` folder.
+- Videos excluded by Silo's `.nomedia`, `.ignore` and `.siloignore` files refused their item as unknown videos. The resolver now reads those files from the library root down, with Silo's rules: `.nomedia` or an `.ignore` without a valid pattern excludes its folder, `.ignore` takes gitignore patterns where the last match wins, any `.siloignore` glob excludes, and an outer library root's files apply inside a root nested in it. An ignore file that cannot be read refuses the item, and an item whose own folder is excluded is refused, since Silo would never find its themes. Tests cover each kind of file and pattern.

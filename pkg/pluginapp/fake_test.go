@@ -41,6 +41,8 @@ type fakeSilo struct {
 	apiCalls      atomic.Int32
 	// served, if set, runs after each request with the lock held.
 	served func(path string)
+	// profile is the primary profile GET /profiles lists.
+	profile map[string]any
 }
 
 type fakeItem struct {
@@ -119,7 +121,12 @@ func (f *fakeSilo) item(id string) *fakeItem {
 
 func (f *fakeSilo) serve(w http.ResponseWriter, r *http.Request) {
 	f.apiCalls.Add(1)
-	if r.Header.Get("Authorization") != "Bearer fixture-secret" || r.Header.Get("X-Profile-Id") != "primary" {
+	// Profiles are listed for the account, without a profile.
+	profile := "primary"
+	if r.URL.Path == "/api/v2/profiles" {
+		profile = ""
+	}
+	if r.Header.Get("Authorization") != "Bearer fixture-secret" || r.Header.Get("X-Profile-Id") != profile {
 		f.t.Errorf("wrong credentials for %s", r.URL.Path)
 	}
 	f.mu.Lock()
@@ -131,6 +138,12 @@ func (f *fakeSilo) serve(w http.ResponseWriter, r *http.Request) {
 		defer f.served(path)
 	}
 	switch {
+	case r.Method == http.MethodGet && path == "/profiles":
+		p := map[string]any{"id": "primary", "name": "Main", "is_primary": true, "excluded_tags": []string{}}
+		for k, v := range f.profile {
+			p[k] = v
+		}
+		send(map[string]any{"items": []any{p}})
 	case r.Method == http.MethodPost && path == "/scan":
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)

@@ -652,6 +652,11 @@ func (s *Server) Execute(ctx context.Context, mode string, only map[string][]str
 		report.Errors = append(report.Errors, e.Error())
 		return
 	}
+	if limits, ok, e := api.ProfileLimits(ctx); e != nil {
+		s.log.Warn("profile limits unavailable", "error", e)
+	} else if ok && limits.Any() {
+		report.notice(profileLimitsNotice(limits))
+	}
 	settings := cfg // as configured, for the run schedule
 	cfg.Policy = cfg.policy(libs)
 	r.cfg = cfg
@@ -1545,4 +1550,40 @@ func revalidate(ctx context.Context, api *siloapi.Client, c Config, old destinat
 		}
 	}
 	return errDestinationChanged
+}
+
+// profileLimitsNotice tells the administrator that Silo hides some titles
+// from the profile the plugin reads the catalog as, so they get no themes.
+func profileLimitsNotice(l siloapi.ProfileLimits) string {
+	var hidden []string
+	if len(l.ExcludedTags) > 0 {
+		hidden = append(hidden, "tagged "+orList(l.ExcludedTags))
+	}
+	if l.MaxContentRating != "" {
+		hidden = append(hidden, "rated above "+l.MaxContentRating)
+	}
+	if l.MaxAdvisoryAge > 0 {
+		hidden = append(hidden, fmt.Sprintf("with an advisory age above %d", l.MaxAdvisoryAge))
+	}
+	if len(hidden) == 0 {
+		return ""
+	}
+	name := "The Silo profile Theme Songs reads the catalog as"
+	if l.Name != "" {
+		name = "The Silo profile " + l.Name + ", which Theme Songs reads the catalog as,"
+	}
+	limits := hidden[len(hidden)-1]
+	if len(hidden) > 1 {
+		// Tags already join with "or", so the limits take a comma before theirs.
+		limits = strings.Join(hidden[:len(hidden)-1], ", ") + ", or " + limits
+	}
+	return name + " cannot see titles " + limits + ", so they get no themes. To include them, set Profile ID to a profile without these limits, or remove them from the profile."
+}
+
+// orList joins items as "a", "a or b" or "a, b or c".
+func orList(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " or " + items[len(items)-1]
 }

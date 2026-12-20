@@ -50,6 +50,8 @@ Only the API key is required. The settings form groups the rest:
 | ThemerrDB and YouTube settings (JSON) | See below |
 | AnimeThemes settings (JSON) | See below |
 
+Theme Songs reads Silo's catalog as **Profile ID**, or the API key owner's primary profile. Silo hides titles from a profile that has a content rating limit, an advisory age limit or excluded tags, and those titles get no themes. Each run's report on the Theme Songs page names the limits when the profile has any.
+
 ### Theme volume
 
 Sources release themes at very different volumes: an anime opening can be 10 dB or more louder than an old film score. **Theme volume** measures each download's loudness (EBU R128, in LUFS) and applies one fixed gain, so every theme plays at about the same level. The music's own dynamics stay intact. A theme that can't reach the level without its peaks going above −1 dBTP is raised only as far as it can go, so it stays a little quieter instead of being compressed or clipped.
