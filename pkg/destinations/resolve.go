@@ -147,12 +147,45 @@ func CheckLocal(path string) error {
 	}
 	return nil
 }
+
+// video reports whether Silo's scanner catalogs the file at path as video:
+// one of the containers it reads, outside a Blu-ray or AVCHD BDMV/STREAM
+// folder, whose clips only the disc's playlists can put together. Silo
+// catalogs no DVD VOBs, disc images, RealMedia or .strm files, so those are
+// not unknown videos. This mirrors Silo's mediacontainer list and
+// SupportsVideoFile.
 func video(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".webm", ".mpg", ".mpeg", ".vob", ".iso", ".strm":
-		return true
+	case ".mkv", ".webm", ".mp4", ".m4v", ".mov", ".3gp", ".3g2", ".f4v", ".avi", ".divx",
+		".ts", ".m2ts", ".mts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv", ".ogv", ".ogm":
+		dir := filepath.Dir(path)
+		return !strings.EqualFold(filepath.Base(dir), "STREAM") || !strings.EqualFold(filepath.Base(filepath.Dir(dir)), "BDMV")
 	}
 	return false
+}
+
+// localLibraryRoot returns the local path of the outermost library root that
+// holds owner, whose local path is local. Silo applies an outer root's
+// ignore files to a root nested inside it. Mappings keep the folders below a
+// root, so the local root is as many folders above local as owner is below
+// its root.
+func localLibraryRoot(roots []string, owner, local string) string {
+	outer := ""
+	for _, r := range roots {
+		if Within(r, owner) && (outer == "" || len(r) < len(outer)) {
+			outer = r
+		}
+	}
+	rel, e := filepath.Rel(outer, owner)
+	if outer == "" || e != nil {
+		return local
+	}
+	if rel != "." {
+		for range strings.Split(rel, string(filepath.Separator)) {
+			local = filepath.Dir(local)
+		}
+	}
+	return local
 }
 
 // skippedDirs holds the NAS and OS housekeeping folders Silo never scans, in
@@ -342,15 +375,35 @@ func (p Policy) Resolve(inv siloapi.Inventory, item siloapi.Item, season *siloap
 				target = dir
 			}
 		}
+		rules, excluded, e := ownerRules(localLibraryRoot(inv.Library.Paths, root, local), local)
+		if e != nil {
+			return nil, e
+		}
+		if excluded {
+			return nil, errors.New("media owner is excluded by Silo's ignore files")
+		}
+		folders := map[string][]ignoreRules{local: rules}
 		if e = filepath.WalkDir(local, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if path != local && skipped(d.Name(), d.IsDir()) {
-				if d.IsDir() {
-					return filepath.SkipDir
+			if path != local {
+				if skipped(d.Name(), d.IsDir()) || ignored(folders[filepath.Dir(path)], path, d.IsDir()) {
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
 				}
-				return nil
+				if d.IsDir() {
+					own, skip, err := folderRules(folders[filepath.Dir(path)], path)
+					if err != nil {
+						return err
+					}
+					if skip {
+						return filepath.SkipDir
+					}
+					folders[path] = own
+				}
 			}
 			if d.Type()&os.ModeSymlink != 0 {
 				// Symlinked catalog media is common with debrid and rclone

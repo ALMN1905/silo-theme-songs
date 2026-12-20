@@ -308,3 +308,180 @@ func TestHiddenLibraryRootIsNotSkipped(t *testing.T) {
 		t.Fatal("kept a hidden file")
 	}
 }
+
+// Videos count as unknown only in the containers Silo catalogs. DVD VOBs,
+// disc images, RealMedia, .strm files and Blu-ray stream clips never become
+// catalog items.
+func TestOnlyVideosSiloCatalogsAreUnknown(t *testing.T) {
+	for name, accepted := range map[string]bool{
+		"Season 02/b.flv":                  false,
+		"Season 02/b.mts":                  false,
+		"Season 02/b.3gp":                  false,
+		"Season 02/b.OGM":                  false,
+		"Season 02/b.asf":                  false,
+		"Season 02/b.divx":                 false,
+		"Season 02/b.vob":                  true,
+		"Season 02/b.iso":                  true,
+		"Season 02/b.rmvb":                 true,
+		"Season 02/b.strm":                 true,
+		"Disc/BDMV/STREAM/00001.m2ts":      true,
+		"Disc/bdmv/stream/00001.m2ts":      true,
+		"Disc/BDMV/00001.m2ts":             false,
+		"Disc/STREAM/00001.m2ts":           false,
+		"Disc/BDMV/STREAM/clip/00001.m2ts": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, inv, item := fixture(t)
+			path := filepath.Join(inv.Library.Paths[0], "Show", name)
+			if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.WriteFile(path, nil, 0644); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := p.Resolve(inv, item, nil); (e == nil) != accepted {
+				t.Fatalf("error = %v, want accepted = %v", e, accepted)
+			}
+		})
+	}
+}
+
+// Silo's .nomedia, .ignore and .siloignore files keep what they exclude out
+// of the catalog, so a video they exclude is not an unknown video.
+func TestFilesSiloIgnoresAreNotUnknownVideos(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ignores  map[string]string // ignore file path below the library root -> content
+		video    string            // below the show folder
+		accepted bool
+	}{
+		{"nomedia in folder", map[string]string{"Show/Extras/.nomedia": ""}, "Extras/b.mkv", true},
+		{"nomedia deeper", map[string]string{"Show/Extras/.nomedia": ""}, "Extras/deep/b.mkv", true},
+		{"nomedia in sibling", map[string]string{"Show/Other/.nomedia": ""}, "Extras/b.mkv", false},
+		{"empty ignore", map[string]string{"Show/Extras/.ignore": ""}, "Extras/b.mkv", true},
+		{"ignore with only comments", map[string]string{"Show/Extras/.ignore": "# nothing\n\n"}, "Extras/b.mkv", true},
+		{"ignore with invalid pattern", map[string]string{"Show/Extras/.ignore": "[\n"}, "Extras/b.mkv", true},
+		{"ignore name pattern", map[string]string{"Show/.ignore": "*.sample.mkv\n"}, "Season 02/b.sample.mkv", true},
+		{"ignore pattern misses", map[string]string{"Show/.ignore": "*.sample.mkv\n"}, "Season 02/unknown.mkv", false},
+		{"ignore folder pattern", map[string]string{"Show/.ignore": "Extras/\n"}, "Extras/deep/b.mkv", true},
+		{"ignore folder pattern on file", map[string]string{"Show/.ignore": "c.mkv/\n"}, "Season 02/c.mkv", false},
+		{"ignore anchored", map[string]string{"Show/.ignore": "/Extras\n"}, "Extras/b.mkv", true},
+		{"ignore anchored deeper misses", map[string]string{"Show/.ignore": "/Extras\n"}, "Season 02/Extras/b.mkv", false},
+		{"ignore double star", map[string]string{"Show/.ignore": "**/trailers/*.mkv\n"}, "Season 02/trailers/b.mkv", true},
+		{"ignore negated", map[string]string{"Show/.ignore": "*.mkv\n!keep.mkv\n"}, "Season 02/keep.mkv", false},
+		{"ignore deeper negation", map[string]string{"Show/.ignore": "*.mkv\n", "Show/Season 02/.ignore": "!keep.mkv\n"}, "Season 02/keep.mkv", false},
+		{"ignore bracket negation", map[string]string{"Show/.ignore": "b[!0-9].mkv\n"}, "Season 02/bx.mkv", true},
+		{"ignore posix class", map[string]string{"Show/.ignore": "b[[:digit:]].mkv\n"}, "Season 02/b7.mkv", true},
+		{"ignore at library root", map[string]string{".ignore": "Show/Extras\n"}, "Extras/b.mkv", true},
+		{"siloignore glob", map[string]string{"Show/.siloignore": "Extras/*\n"}, "Extras/b.mkv", true},
+		{"siloignore glob is one level", map[string]string{"Show/.siloignore": "Extras/*.mkv\n"}, "Extras/deep/b.mkv", false},
+		{"siloignore folder", map[string]string{"Show/.siloignore": "Extras\n"}, "Extras/deep/b.mkv", true},
+		{"siloignore in parent", map[string]string{".siloignore": "Show/Extras\n"}, "Extras/b.mkv", true},
+		{"siloignore wins over negation", map[string]string{"Show/.siloignore": "*/c.mkv\n", "Show/.ignore": "!c.mkv\n"}, "Season 02/c.mkv", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, inv, item := fixture(t)
+			lib := inv.Library.Paths[0]
+			path := filepath.Join(lib, "Show", tc.video)
+			if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.WriteFile(path, nil, 0644); e != nil {
+				t.Fatal(e)
+			}
+			for name, content := range tc.ignores {
+				name = filepath.Join(lib, name)
+				if e := os.MkdirAll(filepath.Dir(name), 0755); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.WriteFile(name, []byte(content), 0644); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if _, e := p.Resolve(inv, item, nil); (e == nil) != tc.accepted {
+				t.Fatalf("error = %v, want accepted = %v", e, tc.accepted)
+			}
+		})
+	}
+}
+
+// Themes in a folder Silo's ignore files exclude would never be found, so the
+// item is refused. Only regular files count as ignore files.
+func TestIgnoredOwnerIsRefused(t *testing.T) {
+	for name, refused := range map[string]bool{
+		".nomedia":      true,
+		"Show/.nomedia": true,
+		".ignore":       true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, inv, item := fixture(t)
+			if e := os.WriteFile(filepath.Join(inv.Library.Paths[0], name), nil, 0644); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := p.Resolve(inv, item, nil); (e != nil) != refused {
+				t.Fatalf("error = %v, want refused = %v", e, refused)
+			}
+		})
+	}
+	p, inv, item := fixture(t)
+	if e := os.Mkdir(filepath.Join(inv.Library.Paths[0], "Show", ".nomedia"), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Resolve(inv, item, nil); e != nil {
+		t.Fatalf("a .nomedia folder excluded the show: %v", e)
+	}
+}
+
+// An outer library root's ignore files apply below a root nested in it, and
+// mapped paths are read on the local side.
+func TestIgnoreFilesAcrossNestedRootsAndMappings(t *testing.T) {
+	p, inv, item := fixture(t)
+	local := inv.Library.Paths[0]
+	if e := os.Mkdir(filepath.Join(local, "Shows"), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Rename(filepath.Join(local, "Show"), filepath.Join(local, "Shows", "Show")); e != nil {
+		t.Fatal(e)
+	}
+	p.Mounts = []Mount{{Server: "/media", Local: local}}
+	for i := range inv.Files {
+		rel, _ := filepath.Rel(filepath.Join(local, "Show"), inv.Files[i].Path)
+		inv.Files[i].Path = filepath.Join("/media/Shows/Show", rel)
+		inv.Files[i].ObservedRoot = "/media/Shows/Show"
+	}
+	inv.Library.Paths = []string{"/media/Shows", "/media"}
+	if e := os.WriteFile(filepath.Join(local, ".siloignore"), []byte("Shows/Show/Extras\n"), 0644); e != nil {
+		t.Fatal(e)
+	}
+	video := filepath.Join(local, "Shows", "Show", "Extras", "b.mkv")
+	if e := os.MkdirAll(filepath.Dir(video), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(video, nil, 0644); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Resolve(inv, item, nil); e != nil {
+		t.Fatalf("outer root's ignore file not applied: %v", e)
+	}
+	if e := os.Remove(filepath.Join(local, ".siloignore")); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Resolve(inv, item, nil); e == nil {
+		t.Fatal("accepted an unknown video")
+	}
+}
+
+// An ignore file that cannot be read refuses the item instead of guessing.
+func TestUnreadableIgnoreFileRefuses(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	p, inv, item := fixture(t)
+	name := filepath.Join(inv.Library.Paths[0], "Show", "Season 02", ".ignore")
+	if e := os.WriteFile(name, []byte("*.mkv\n"), 0); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Resolve(inv, item, nil); e == nil {
+		t.Fatal("accepted an unreadable ignore file")
+	}
+}
