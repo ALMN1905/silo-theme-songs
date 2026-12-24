@@ -34,6 +34,8 @@ func (s *Server) TestConfiguration(ctx context.Context, req *pluginv1.TestConfig
 	if err != nil {
 		return fail(err.Error())
 	}
+	ctx, cancel := context.WithTimeout(ctx, interactiveTimeout)
+	defer cancel()
 	libs, err := api.Libraries(ctx)
 	if err != nil {
 		return fail(fmt.Sprintf("Theme Songs cannot read Silo's libraries at %s (%v). Check that the API key belongs to an administrator.", cfg.siloURL, err))

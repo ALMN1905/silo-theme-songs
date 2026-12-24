@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
@@ -37,12 +38,15 @@ type Config struct {
 	ExcludeItems   []string `json:"exclude_items"`
 	// AnimeLibraryIDs limits AnimeThemes to these libraries; empty means it
 	// checks every series.
-	AnimeLibraryIDs []string            `json:"anime_library_ids"`
-	DryRun          *bool               `json:"dry_run"`
-	AnimeThemes     *bool               `json:"anime_themes"`
-	FFprobe         string              `json:"ffprobe"`
-	MaxDownloads    int                 `json:"max_downloads"`
-	Policy          destinations.Policy `json:"destinations"`
+	AnimeLibraryIDs []string `json:"anime_library_ids"`
+	DryRun          *bool    `json:"dry_run"`
+	AnimeThemes     *bool    `json:"anime_themes"`
+	FFprobe         string   `json:"ffprobe"`
+	MaxDownloads    int      `json:"max_downloads"`
+	// RequestTimeout is how long one Silo API request may take, in seconds;
+	// 0 uses the default.
+	RequestTimeout int                 `json:"request_timeout_seconds"`
+	Policy         destinations.Policy `json:"destinations"`
 	// Provider holds the ThemerrDB and YouTube settings, AnimeProvider the
 	// AnimeThemes settings. The switches below override the matching keys.
 	Provider      json.RawMessage `json:"provider"`
@@ -200,6 +204,14 @@ func (c Config) LoudnessTarget() float64 {
 	return float64(n)
 }
 
+// requestTimeout is how long one Silo API request may take.
+func (c Config) requestTimeout() time.Duration {
+	if c.RequestTimeout == 0 {
+		return siloapi.DefaultTimeout
+	}
+	return time.Duration(c.RequestTimeout) * time.Second
+}
+
 // audioProfile names the processing new downloads receive. The engine
 // records it with each theme; "" is the source's own level.
 func (c Config) audioProfile() string {
@@ -343,6 +355,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxDownloads < 0 || c.MaxDownloads > 10000 {
 		return errors.New("Downloads per run must be between 0 (no limit) and 10000")
+	}
+	if c.RequestTimeout != 0 && (c.RequestTimeout < 10 || c.RequestTimeout > 300) {
+		return errors.New("Silo API timeout must be between 10 and 300 seconds")
 	}
 	if c.FFprobe == "" {
 		return errors.New("ffprobe executable is required")

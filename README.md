@@ -105,6 +105,12 @@ Use separate movie or series folders, with `Season NN` or `Specials` folders ins
 
 A folder that holds a video Silo does not list for the item is left alone, since the plugin cannot tell what the video is. Files and folders Silo never scans do not count: hidden ones, whose names start with a dot, such as the `._` files macOS writes to network shares, the `@eaDir`, `#recycle`, `@Recycle`, `$RECYCLE.BIN` and `__MACOSX` folders, and anything Silo's `.nomedia`, `.ignore` and `.siloignore` files exclude. Only the containers Silo catalogs count as video, so DVD VOBs, disc images, RealMedia, `.strm` files and the clips in a Blu-ray `BDMV/STREAM` folder are not unknown videos. An item whose own folder Silo's ignore files exclude gets no themes, since Silo would never find them.
 
+### When Silo is slow to answer
+
+Each request to Silo's API may take 30 seconds; **Silo API timeout** in the advanced settings changes that, from 10 to 300. A request that times out is sent once more, and one that fails with a broken connection or HTTP 502, 503 or 504 up to twice more.
+
+An item that still cannot be read because of a timeout, a broken connection or an HTTP 5xx answer is skipped, and the rest of its library is processed. The Theme Songs page then calls the run a partial run and lists the item as `read_failed`, and the log names its content ID and the API endpoint. The next full run tries it again, as does the next run for new items in that library. A folder that also holds a skipped item's video still gets no theme, since that video counts as unknown. When ten items in a row fail, or Silo refuses a request or limits the request rate, the plugin gives up on the library until the next run.
+
 ### How Silo runs the plugin
 
 - Silo adds **Download Theme Songs** to **Scheduled Tasks** when the plugin is installed, and runs it every day at 04:37 in the Silo server's time zone (its `TZ`, UTC in Silo's container) until you change its schedule with **Edit Schedule**. A schedule you set yourself is kept when the plugin is updated. Silo's task finishes after 10 seconds while the run continues, so the task's run time is wrong; the Theme Songs page shows progress and the result.

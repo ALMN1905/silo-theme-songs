@@ -43,6 +43,8 @@ type fakeSilo struct {
 	served func(path string)
 	// profile is the primary profile GET /profiles lists.
 	profile map[string]any
+	// failed is a path that answers HTTP 500.
+	failed string
 }
 
 type fakeItem struct {
@@ -138,6 +140,8 @@ func (f *fakeSilo) serve(w http.ResponseWriter, r *http.Request) {
 		defer f.served(path)
 	}
 	switch {
+	case f.failed != "" && path == f.failed:
+		w.WriteHeader(http.StatusInternalServerError)
 	case r.Method == http.MethodGet && path == "/profiles":
 		p := map[string]any{"id": "primary", "name": "Main", "is_primary": true, "excluded_tags": []string{}}
 		for k, v := range f.profile {

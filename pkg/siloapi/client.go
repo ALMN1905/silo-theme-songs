@@ -83,11 +83,23 @@ type Inventory struct {
 	// catalog. Silo keeps rows for deleted files, such as releases replaced
 	// by an upgrade, so the resolver checks whether each still exists.
 	Unmatched map[string][]File
+	// Unread lists the items whose reads failed for a transient reason. They
+	// are in none of the fields above. The resolver finds their videos on
+	// disk as unknown ones, so a folder they share is still refused.
+	Unread []Unread
+}
+
+// Unread is an item a library read had to leave out.
+type Unread struct {
+	ID    string
+	Title string // empty when only the ID was known
+	Err   *RequestError
 }
 type Client struct {
 	base    *url.URL
 	key     string
 	http    *http.Client
+	timeout time.Duration // for each request attempt
 	mu      sync.Mutex
 	profile string // empty until the primary profile is looked up
 }
@@ -102,8 +114,11 @@ func New(base, key, profile string) (*Client, error) {
 	if key == "" {
 		return nil, errors.New("Silo API key is required")
 	}
-	return &Client{base: u, key: key, profile: profile, http: &http.Client{Timeout: 30 * time.Second, Transport: ratelimit.Wrap(nil, ratelimit.SiloInterval), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{base: u, key: key, profile: profile, timeout: DefaultTimeout, http: &http.Client{Transport: ratelimit.Wrap(nil, ratelimit.SiloInterval), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+
+// SetTimeout sets how long each request may take. Call it before any read.
+func (c *Client) SetTimeout(d time.Duration) { c.timeout = d }
 
 // profileID returns the configured profile, or the API key owner's primary
 // profile when none is configured.
@@ -201,55 +216,105 @@ func (c *Client) headers(r *http.Request, profile string) {
 	r.Header.Set("User-Agent", ratelimit.UserAgent)
 }
 
+// DefaultTimeout is how long one Silo API request may take.
+const DefaultTimeout = 30 * time.Second
+
+const (
+	// maxAttempts bounds the requests for one read. A request that times out
+	// is repeated once only, since each one costs the whole timeout.
+	maxAttempts = 3
+	maxTimeouts = 2
+	// maxUnreadInRow is how many items in a row may fail before a library
+	// read gives up, since then Silo itself is likely unavailable.
+	maxUnreadInRow = 10
+)
+
+// RequestError is a failed read of one Silo API endpoint.
+type RequestError struct {
+	// Endpoint is the path below /api/v2, without its query.
+	Endpoint string
+	// Transient marks a failure a later read of the same endpoint may not
+	// have: a timeout, a broken connection or an HTTP 5xx answer. Rate limits
+	// are not included, as they concern every request.
+	Transient bool
+	Err       error
+}
+
+func (e *RequestError) Error() string { return "GET " + e.Endpoint + ": " + e.Err.Error() }
+func (e *RequestError) Unwrap() error { return e.Err }
+
+// request reads one endpoint, repeating transient failures a few times. Each
+// attempt has its own timeout.
 func (c *Client) request(ctx context.Context, route string, q url.Values, profile string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	u := c.url(route, q)
-	for attempt := 0; attempt < 3; attempt++ {
-		r, e := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if e != nil {
-			return errors.New("invalid Silo request")
+	timeouts := 0
+	for attempt := 1; ; attempt++ {
+		err, retry := c.attempt(ctx, &u, profile, out)
+		if err == nil {
+			return nil
 		}
-		c.headers(r, profile)
-		resp, e := c.http.Do(r)
-		if e != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if errors.Is(e, ratelimit.ErrDeferred) {
-				return errors.New("Silo read rate limit exceeds remaining request budget; retry later")
-			}
-			return errors.New("Silo request failed")
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			status := resp.StatusCode
-			resp.Body.Close()
-			if attempt == 2 {
-				return fmt.Errorf("Silo read returned HTTP %d", status)
-			}
-			if ratelimit.Waiting(ctx, &u) {
-				return fmt.Errorf("Silo read returned HTTP %d; Retry-After exceeds remaining request budget, retry later", status)
-			}
-			continue
+		if errors.Is(err.Err, context.DeadlineExceeded) {
+			timeouts++
 		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return fmt.Errorf("Silo read returned HTTP %d", resp.StatusCode)
+		err.Endpoint = route
+		if !retry || attempt == maxAttempts || timeouts == maxTimeouts {
+			return err
 		}
-		b, e := io.ReadAll(io.LimitReader(resp.Body, 16<<20+1))
-		closeErr := resp.Body.Close()
-		if e != nil || closeErr != nil {
-			return errors.New("incomplete Silo response")
+		next, cancel := context.WithTimeout(ctx, c.timeout)
+		waiting := ratelimit.Waiting(next, &u)
+		cancel()
+		if waiting {
+			err.Err = fmt.Errorf("%w; Retry-After exceeds remaining request budget, retry later", err.Err)
+			return err
 		}
-		if len(b) > 16<<20 {
-			return errors.New("Silo response exceeds 16 MiB")
-		}
-		if e = json.Unmarshal(b, out); e != nil {
-			return errors.New("invalid Silo JSON response")
-		}
-		return nil
 	}
-	return errors.New("Silo read retries exhausted")
+}
+
+// attempt sends one request. retry reports whether to send it again.
+func (c *Client) attempt(ctx context.Context, u *url.URL, profile string, out any) (failure *RequestError, retry bool) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	r, e := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if e != nil {
+		return &RequestError{Err: errors.New("invalid Silo request")}, false
+	}
+	c.headers(r, profile)
+	resp, e := c.http.Do(r)
+	if e != nil {
+		if ctx.Err() != nil {
+			return c.timedOut(), true
+		}
+		if errors.Is(e, ratelimit.ErrDeferred) {
+			return &RequestError{Err: errors.New("Silo read rate limit exceeds remaining request budget; retry later")}, false
+		}
+		return &RequestError{Transient: true, Err: errors.New("Silo request failed")}, true
+	}
+	defer resp.Body.Close()
+	if code := resp.StatusCode; code != http.StatusOK {
+		retry = code == http.StatusTooManyRequests || code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+		return &RequestError{Transient: code >= 500, Err: fmt.Errorf("Silo read returned HTTP %d", code)}, retry
+	}
+	b, e := io.ReadAll(io.LimitReader(resp.Body, 16<<20+1))
+	if e != nil {
+		if ctx.Err() != nil {
+			return c.timedOut(), true
+		}
+		return &RequestError{Transient: true, Err: errors.New("incomplete Silo response")}, true
+	}
+	if len(b) > 16<<20 {
+		return &RequestError{Err: errors.New("Silo response exceeds 16 MiB")}, false
+	}
+	if e = json.Unmarshal(b, out); e != nil {
+		return &RequestError{Err: errors.New("invalid Silo JSON response")}, false
+	}
+	return nil, false
+}
+
+func (c *Client) timedOut() *RequestError {
+	return &RequestError{Transient: true, Err: fmt.Errorf("no complete response within %s: %w", c.timeout, context.DeadlineExceeded)}
 }
 
 func pages[T any](ctx context.Context, c *Client, path string, q url.Values, paginated bool) ([]T, error) {
@@ -371,7 +436,8 @@ func (c *Client) Inventory(ctx context.Context, lib Library) (Inventory, error) 
 	return c.InventoryProgress(ctx, lib, nil)
 }
 
-// InventoryProgress reads a library and reports each item read.
+// InventoryProgress reads a library and reports each item read. Items that
+// fail for a transient reason are listed as unread.
 func (c *Client) InventoryProgress(ctx context.Context, lib Library, progress func(done, total int)) (Inventory, error) {
 	inv := newInventory(lib)
 	if !Eligible(lib) {
@@ -382,7 +448,7 @@ func (c *Client) InventoryProgress(ctx context.Context, lib Library, progress fu
 		return inv, e
 	}
 	seen := map[string]bool{}
-	filesSeen := map[string]bool{}
+	read := c.itemReader(ctx, &inv)
 	for i, row := range rows {
 		if progress != nil {
 			progress(i, len(rows))
@@ -394,7 +460,7 @@ func (c *Client) InventoryProgress(ctx context.Context, lib Library, progress fu
 			return inv, errors.New("duplicate catalog item")
 		}
 		seen[row.ID] = true
-		if e := c.addItem(ctx, &inv, row.ID, filesSeen); e != nil {
+		if e := read(row.ID, row.Title); e != nil {
 			return inv, e
 		}
 	}
@@ -417,18 +483,19 @@ func (c *Client) ItemIDs(ctx context.Context, lib Library) ([]string, error) {
 }
 
 // InventoryItems reads the listed items of a library and reports each item
-// read. Unknown IDs fail the read.
+// read. Unknown IDs fail the read; items that fail for a transient reason are
+// listed as unread.
 func (c *Client) InventoryItems(ctx context.Context, lib Library, ids []string, progress func(done, total int)) (Inventory, error) {
 	inv := newInventory(lib)
 	if !Eligible(lib) {
 		return inv, errors.New("unsupported library kind")
 	}
-	filesSeen := map[string]bool{}
+	read := c.itemReader(ctx, &inv)
 	for i, id := range ids {
 		if progress != nil {
 			progress(i, len(ids))
 		}
-		if e := c.addItem(ctx, &inv, id, filesSeen); e != nil {
+		if e := read(id, ""); e != nil {
 			return inv, e
 		}
 	}
@@ -449,24 +516,46 @@ func newInventory(lib Library) Inventory {
 	return Inventory{Library: lib, Seasons: map[string][]Season{}, Refusals: map[string]string{}, Unmatched: map[string][]File{}}
 }
 
+// itemReader returns a function that adds one item to inv. An item that fails
+// for a transient reason is listed as unread instead. Any other failure, or
+// too many unread items in a row, is returned and ends the library read.
+func (c *Client) itemReader(ctx context.Context, inv *Inventory) func(id, title string) error {
+	filesSeen := map[string]bool{}
+	inRow := 0
+	return func(id, title string) error {
+		e := c.addItem(ctx, inv, id, filesSeen)
+		var failed *RequestError
+		if e == nil || !errors.As(e, &failed) || !failed.Transient {
+			inRow = 0
+			return e
+		}
+		inv.Unread = append(inv.Unread, Unread{ID: id, Title: title, Err: failed})
+		if inRow++; inRow == maxUnreadInRow {
+			return fmt.Errorf("%d items in a row could not be read, the last with: %w", inRow, e)
+		}
+		return nil
+	}
+}
+
+// addItem reads an item and adds it to inv. All its requests come before the
+// first change, so a failed read leaves nothing of the item behind.
 func (c *Client) addItem(ctx context.Context, inv *Inventory, id string, filesSeen map[string]bool) error {
 	lib := inv.Library
 	item, e := c.Detail(ctx, id, lib.ID)
 	if e != nil {
 		return e
 	}
-	inv.Items = append(inv.Items, item)
 	fs, e := pages[File](ctx, c, "/admin/items/"+item.ID+"/files", nil, true)
 	if e != nil {
 		return e
 	}
 	membership := map[string]Membership{}
+	var seasons []Season
 	if item.Type == "series" {
-		seasons, e := pages[Season](ctx, c, "/catalog/series/"+item.ID+"/seasons", url.Values{"library_id": {lib.ID}}, false)
+		seasons, e = pages[Season](ctx, c, "/catalog/series/"+item.ID+"/seasons", url.Values{"library_id": {lib.ID}}, false)
 		if e != nil {
 			return e
 		}
-		inv.Seasons[item.ID] = seasons
 		for _, s := range seasons {
 			eps, e := pages[Episode](ctx, c, fmt.Sprintf("/catalog/series/%s/seasons/%d/episodes", item.ID, s.Number), url.Values{"library_id": {lib.ID}}, false)
 			if e != nil {
@@ -504,6 +593,10 @@ func (c *Client) addItem(ctx context.Context, inv *Inventory, id string, filesSe
 		for _, f := range versions {
 			membership[f.FileID] = Membership{ItemID: item.ID, Kind: item.Type, Season: -1}
 		}
+	}
+	inv.Items = append(inv.Items, item)
+	if item.Type == "series" {
+		inv.Seasons[item.ID] = seasons
 	}
 	matched := make(map[string]bool, len(membership))
 	// Catalog reads list the item's files from every library unless the Silo

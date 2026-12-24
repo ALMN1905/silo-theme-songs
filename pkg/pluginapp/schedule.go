@@ -112,7 +112,9 @@ func writeSchedule(stateDir string, s schedule) error {
 }
 
 // recordRun saves what a finished download run read. A full run replaces the
-// known items of each library it read; a run for new items adds to them.
+// known items of each library it read; a run for new items adds to them. Items
+// that could not be read are not in read, so the next run for new items tries
+// them again.
 func recordRun(cfg Config, full bool, read map[string][]string, libs []string) error {
 	saved, err := readSchedule(cfg.StateDir)
 	if err != nil {

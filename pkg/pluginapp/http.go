@@ -18,6 +18,10 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+// interactiveTimeout bounds Silo reads an administrator waits for, whatever
+// the timeout for runs.
+const interactiveTimeout = 10 * time.Second
+
 // pageLibrary is one row of the status page's library list.
 type pageLibrary struct {
 	ID, Name, Type string
@@ -95,10 +99,10 @@ var page = template.Must(template.New("status").Parse(`<!doctype html><html lang
 {{if .Progress}}<p><strong>Running.</strong> {{.Progress}}. Reload for updates.</p>{{end}}
 {{if .Libraries}}<h2>Libraries</h2><form method="post" action="libraries{{if .Theme}}?theme={{.Theme}}{{end}}"><p>Theme Songs uses the checked libraries. New libraries are checked automatically.</p>{{range .Libraries}}<label><input type="checkbox" name="library" value="{{.ID}}"{{if .Selected}} checked{{end}}> {{.Name}} <small>{{.Type}}, ID {{.ID}}{{if not .Enabled}}, disabled{{end}}</small></label>{{end}}<button type="submit">Save libraries</button></form>{{else if .LibraryErr}}<h2>Libraries</h2><p>{{.LibraryErr}}</p>{{end}}
 {{with .Report}}{{if .Mode}}<h2>Last run</h2>
-<p>State: {{.State}}{{if .Mode}} ({{.Mode}}, {{.At.Format "2006-01-02 15:04 MST"}}){{end}}. {{.Downloaded}} themes downloaded.</p>
+<p>State: {{.State}}{{if .Partial}}, partial run{{end}}{{if .Mode}} ({{.Mode}}, {{.At.Format "2006-01-02 15:04 MST"}}){{end}}. {{.Downloaded}} themes downloaded.</p>
 {{range .Errors}}<div class="box">{{.}}</div>{{end}}{{range .Notices}}<p>{{.}}</p>{{end}}
 {{if .Summary}}<h2>Summary</h2><table><thead><tr><th>Count</th><th>Action</th><th>Reason</th></tr></thead><tbody>{{range .Summary}}<tr><td>{{.Count}}</td><td>{{.Action}}</td><td><small>{{.Reason}}</small></td></tr>{{end}}</tbody></table>{{end}}{{end}}{{end}}
-{{with .NewReport}}<h2>New items, {{.At.Format "2006-01-02 15:04 MST"}}</h2><p>State: {{.State}}. {{.Downloaded}} themes downloaded.</p>{{range .Errors}}<div class="box">{{.}}</div>{{end}}{{if .Rows}}<table><thead><tr><th>Item / season</th><th>Theme and source</th><th>Destination</th><th>Action</th></tr></thead><tbody>{{range .Rows}}<tr><td>{{.Item}}{{if ge .Season 0}}<br><small>Season {{.Season}}</small>{{end}}</td><td>{{.Theme}}<br><small>{{.Source}}</small></td><td><code>{{.Destination}}</code></td><td>{{.Action}}<br><small>{{.Reason}}</small></td></tr>{{end}}</tbody></table>{{end}}{{end}}
+{{with .NewReport}}<h2>New items, {{.At.Format "2006-01-02 15:04 MST"}}</h2><p>State: {{.State}}{{if .Partial}}, partial run{{end}}. {{.Downloaded}} themes downloaded.</p>{{range .Errors}}<div class="box">{{.}}</div>{{end}}{{if .Rows}}<table><thead><tr><th>Item / season</th><th>Theme and source</th><th>Destination</th><th>Action</th></tr></thead><tbody>{{range .Rows}}<tr><td>{{.Item}}{{if ge .Season 0}}<br><small>Season {{.Season}}</small>{{end}}</td><td>{{.Theme}}<br><small>{{.Source}}</small></td><td><code>{{.Destination}}</code></td><td>{{.Action}}<br><small>{{.Reason}}</small></td></tr>{{end}}</tbody></table>{{end}}{{end}}
 {{with .Report}}{{if .Rows}}<h2>Items</h2><table><thead><tr><th>Item / season</th><th>Theme and source</th><th>Destination</th><th>Action</th></tr></thead><tbody>{{range .Rows}}<tr><td>{{.Item}}{{if ge .Season 0}}<br><small>Season {{.Season}}</small>{{end}}</td><td>{{.Theme}}<br><small>{{.Source}}</small></td><td><code>{{.Destination}}</code></td><td>{{.Action}}<br><small>{{.Reason}}</small>{{range .Candidates}}<br><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a> <small>{{.Channel}} (score {{.Score}})</small>{{end}}</td></tr>{{end}}</tbody></table>{{if .Truncated}}<p>This page shows 1,000 rows, problems and planned downloads first. The summary counts every item.</p>{{end}}{{end}}{{end}}
 </html>`))
 
@@ -195,7 +199,9 @@ func (s *Server) renderPage(ctx context.Context, saved, theme string) (*pluginv1
 		data.Saved = "Libraries saved. The next run uses them."
 	}
 	if api != nil {
-		libs, err := api.Libraries(ctx)
+		libsCtx, cancel := context.WithTimeout(ctx, interactiveTimeout)
+		defer cancel()
+		libs, err := api.Libraries(libsCtx)
 		if err != nil {
 			data.LibraryErr = "Cannot list libraries: " + err.Error()
 		}
@@ -228,7 +234,9 @@ func (s *Server) saveLibraries(ctx context.Context, checked []string) error {
 	if api == nil {
 		return errors.New("save an API key in the plugin's settings first")
 	}
-	libs, err := api.Libraries(ctx)
+	libsCtx, cancelLibs := context.WithTimeout(ctx, interactiveTimeout)
+	defer cancelLibs()
+	libs, err := api.Libraries(libsCtx)
 	if err != nil {
 		return err
 	}

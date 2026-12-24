@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -523,6 +524,121 @@ func TestProfileLimits(t *testing.T) {
 		}
 		if got.Any() != (tc.profile == "child") {
 			t.Fatalf("profile %q: Any = %v", tc.profile, got.Any())
+		}
+	}
+}
+
+// itemServer lists n movies. fail answers a request itself and returns true
+// to keep the default answer from being sent.
+func itemServer(t *testing.T, n int, fail func(w http.ResponseWriter, r *http.Request) bool) *Client {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail(w, r) {
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/api/v2")
+		parts := strings.Split(path, "/")
+		switch {
+		case path == "/catalog":
+			var rows []string
+			for i := range n {
+				rows = append(rows, fmt.Sprintf(`{"content_id":"m%d","type":"movie","title":"Movie %d"}`, i, i))
+			}
+			fmt.Fprintf(w, `{"items":[%s],"page":{"has_more":false}}`, strings.Join(rows, ","))
+		case strings.HasSuffix(path, "/files"):
+			fmt.Fprintf(w, `{"items":[{"id":"f-%s","library_id":"lib","file_path":"/m/%s/a.mkv"}]}`, parts[3], parts[3])
+		case strings.HasSuffix(path, "/versions"):
+			fmt.Fprintf(w, `{"items":[{"file_id":"f-%s"}]}`, parts[3])
+		default:
+			fmt.Fprintf(w, `{"content_id":%q,"type":"movie","title":"Movie"}`, parts[3])
+		}
+	}))
+	t.Cleanup(s.Close)
+	c, err := New(s.URL, "key", "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetTimeout(400 * time.Millisecond)
+	return c
+}
+
+func TestTimeoutIsRetriedOnce(t *testing.T) {
+	for _, slow := range []int32{1, 5} {
+		var requests atomic.Int32
+		c := itemServer(t, 1, func(w http.ResponseWriter, r *http.Request) bool {
+			if requests.Add(1) <= slow {
+				<-r.Context().Done()
+				return true
+			}
+			return false
+		})
+		_, err := c.Detail(context.Background(), "m0", "lib")
+		var failed *RequestError
+		switch {
+		case requests.Load() != 2:
+			t.Fatalf("slow=%d: %d requests", slow, requests.Load())
+		case slow == 1 && err != nil:
+			t.Fatal(err)
+		case slow == 5 && (!errors.As(err, &failed) || !failed.Transient || failed.Endpoint != "/catalog/items/m0" || !errors.Is(err, context.DeadlineExceeded)):
+			t.Fatalf("exhausted: %v", err)
+		}
+	}
+}
+
+func TestInventoryLeavesOutUnreadItem(t *testing.T) {
+	c := itemServer(t, 3, func(w http.ResponseWriter, r *http.Request) bool {
+		// The last request for an item fails, after its details and files.
+		if !strings.HasSuffix(r.URL.Path, "/m1/versions") {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	})
+	lib := Library{ID: "lib", Type: "movies"}
+	inv, err := c.Inventory(context.Background(), lib)
+	if err != nil || len(inv.Items) != 2 || len(inv.Files) != 2 || inv.Items[1].ID != "m2" {
+		t.Fatalf("inventory %+v: %v", inv, err)
+	}
+	if len(inv.Unread) != 1 || inv.Unread[0].ID != "m1" || inv.Unread[0].Title != "Movie 1" || inv.Unread[0].Err.Endpoint != "/catalog/items/m1/versions" {
+		t.Fatalf("unread %+v", inv.Unread)
+	}
+	inv, err = c.InventoryItems(context.Background(), lib, []string{"m1", "m2"}, nil)
+	if err != nil || len(inv.Items) != 1 || len(inv.Unread) != 1 {
+		t.Fatalf("listed items %+v: %v", inv, err)
+	}
+	// A single item read, which guards publication, still fails.
+	if _, err = c.ItemInventory(context.Background(), lib, "m1"); err == nil {
+		t.Fatal("unread item accepted")
+	}
+}
+
+func TestInventoryStopsWhenSiloIsUnavailableOrRefuses(t *testing.T) {
+	for _, status := range []int{0, http.StatusForbidden, http.StatusTooManyRequests} {
+		var mu sync.Mutex
+		items := map[string]bool{}
+		c := itemServer(t, 30, func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "/items/") {
+				return false
+			}
+			mu.Lock()
+			items[r.URL.Path] = true
+			mu.Unlock()
+			if status == 0 {
+				panic(http.ErrAbortHandler)
+			}
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(status)
+			return true
+		})
+		_, err := c.Inventory(context.Background(), Library{ID: "lib", Type: "movies"})
+		mu.Lock()
+		defer mu.Unlock()
+		want := 1
+		if status == 0 {
+			want = maxUnreadInRow
+		}
+		if err == nil || len(items) != want {
+			t.Fatalf("status %d: %d items tried, err %v", status, len(items), err)
 		}
 	}
 }

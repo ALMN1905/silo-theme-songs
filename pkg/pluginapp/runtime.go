@@ -45,7 +45,9 @@ type Report struct {
 	Mode  string    `json:"mode"`
 	At    time.Time `json:"at"`
 	// NewItems marks a run limited to items added since the last run.
-	NewItems   bool     `json:"new_items,omitempty"`
+	NewItems bool `json:"new_items,omitempty"`
+	// Partial marks a run that could not read some items or libraries.
+	Partial    bool     `json:"partial"`
 	Rows       []Row    `json:"rows"`
 	Errors     []string `json:"errors,omitempty"`
 	Notices    []string `json:"notices,omitempty"`
@@ -88,7 +90,7 @@ func (r *Report) notice(text string) {
 // when the report is cut to its display limit.
 func actionPriority(action string) int {
 	switch action {
-	case "download_failed", "prerequisite_failed", "needs_review", "selection_changed", "operator_review", "stale", "protected", "destination_unconfirmed", "pending":
+	case "read_failed", "download_failed", "prerequisite_failed", "needs_review", "selection_changed", "operator_review", "stale", "protected", "destination_unconfirmed", "pending":
 		return 0
 	case "downloaded", "would_download", "deferred", "removed", "would_remove":
 		return 1
@@ -323,6 +325,7 @@ func (s *Server) ConfigureLocal(ctx context.Context, cfg Config) error {
 	if e != nil {
 		return fail(e)
 	}
+	client.SetTimeout(cfg.requestTimeout())
 	s.stopJobs()
 	s.work.Lock()
 	s.mu.Lock()
@@ -733,10 +736,26 @@ func (s *Server) Execute(ctx context.Context, mode string, only map[string][]str
 		} else {
 			inv, err = api.InventoryProgress(ctx, lib, progress)
 		}
+		if ctx.Err() != nil {
+			report.State = "cancelled"
+			return
+		}
+		for _, u := range inv.Unread {
+			s.log.Warn("item read failed", "library", lib.Name, "item", u.Title, "content_id", u.ID, "endpoint", u.Err.Endpoint, "error", u.Err.Err)
+		}
 		if err != nil {
 			s.log.Warn("library read failed", "library", lib.Name, "error", err)
 			report.add(Row{Item: lib.Name, Action: "refused", Reason: err.Error()})
+			report.Partial = true
+			report.Errors = append(report.Errors, "Partial run: library "+lib.Name+" could not be read, so none of its items were checked. The next run tries again.")
 			continue
+		}
+		if n := len(inv.Unread); n > 0 {
+			report.Partial = true
+			report.Errors = append(report.Errors, fmt.Sprintf("Partial run: %d of %d items in library %s could not be read from Silo and were skipped. The next run tries them again.", n, n+len(inv.Items), lib.Name))
+			for _, u := range inv.Unread {
+				report.add(unreadRow(u))
+			}
 		}
 		ids := make([]string, 0, len(inv.Items))
 		for _, item := range inv.Items {
@@ -801,6 +820,17 @@ func (s *Server) Execute(ctx context.Context, mode string, only map[string][]str
 		}
 	}
 	return
+}
+
+// unreadRow reports an item the library read left out. The endpoint names no
+// item, so the summary counts items that failed the same way together.
+func unreadRow(u siloapi.Unread) Row {
+	title := u.Title
+	if title == "" {
+		title = u.ID
+	}
+	endpoint := strings.Replace(u.Err.Endpoint, u.ID, "{id}", 1)
+	return Row{Item: title, ItemID: u.ID, Season: -1, Action: "read_failed", Reason: "GET " + endpoint + ": " + u.Err.Err.Error()}
 }
 
 // warnUnknownLibraries warns about library IDs in the AnimeThemes and skip
@@ -1351,7 +1381,7 @@ func taskName(mode string) string {
 // logResult writes one line per run plus one per kind of problem, so a large
 // library does not produce a line per item.
 func (s *Server) logResult(r Report) {
-	s.log.Info("task finished", "task", r.Mode, "new_items", r.NewItems, "state", r.State, "downloaded", r.Downloaded, "rows", len(r.Rows), "seconds", int(time.Since(r.At).Seconds()))
+	s.log.Info("task finished", "task", r.Mode, "new_items", r.NewItems, "state", r.State, "partial", r.Partial, "downloaded", r.Downloaded, "rows", len(r.Rows), "seconds", int(time.Since(r.At).Seconds()))
 	for _, e := range r.Errors {
 		s.log.Warn("task error", "task", r.Mode, "error", e)
 	}
