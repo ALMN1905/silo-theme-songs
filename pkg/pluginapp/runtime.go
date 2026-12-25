@@ -94,7 +94,7 @@ func actionPriority(action string) int {
 	switch action {
 	case "read_failed", "download_failed", "prerequisite_failed", "needs_review", "selection_changed", "operator_review", "stale", "protected", "destination_unconfirmed", "pending":
 		return 0
-	case "downloaded", "would_download", "deferred", "removed", "would_remove":
+	case "downloaded", "would_download", "deferred", "removed", "would_remove", "would_adopt":
 		return 1
 	case "refused":
 		return 2
@@ -836,7 +836,7 @@ func (s *Server) execute(ctx context.Context, mode string, only map[string][]str
 		read[lib.ID], reads[lib.ID] = ids, map[string]clean{}
 		if !r.preview && kept == nil {
 			for _, src := range sources {
-				s.maintain(r, src, lib.ID)
+				s.maintain(r, src, lib)
 			}
 		}
 		inv.Index()
@@ -1105,7 +1105,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 		}
 	}
 	if u, ok := src.provider.(LookupUser); ok && u.UsesLookup(target) {
-		if reasons := userAudio(store, dests, scan.ReadDir); reasons != nil {
+		if reasons := userAudio(src, dests, scan.ReadDir); reasons != nil {
 			// No answer could lead to a download, so do not ask.
 			for i, dest := range dests {
 				out := row
@@ -1136,6 +1136,11 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 		}
 		var ok bool
 		if dests, ok = resolve(); !ok {
+			return
+		}
+	}
+	if len(candidates) > 0 {
+		if dests = s.adopt(r, src, row, dests, candidates, scan.ReadDir); len(dests) == 0 {
 			return
 		}
 	}
@@ -1449,7 +1454,7 @@ var stampSaveEvery = 5 * time.Minute
 
 // maintain rechecks a library's published themes: their files, their
 // destinations, and whether Silo lists them yet.
-func (s *Server) maintain(r *run, src *source, library string) {
+func (s *Server) maintain(r *run, src *source, lib siloapi.Library) {
 	store, report := src.engine, r.report
 	saveStamps := func() {
 		if e := store.SaveStamps(); e != nil {
@@ -1458,15 +1463,22 @@ func (s *Server) maintain(r *run, src *source, library string) {
 		}
 	}
 	saved := time.Now()
-	checked := map[string]bool{}
+	checked, forgotten := map[string]bool{}, map[string]bool{}
 	for _, rec := range store.Records() {
-		if rec.LibraryID != library || rec.Status == engine.Failed {
+		if rec.LibraryID != lib.ID || rec.Status == engine.Failed {
 			continue
 		}
 		if !checked[rec.LocalPath] {
 			checked[rec.LocalPath] = true
-			if _, e := store.Check(r.ctx, rec.Destination); e != nil {
+			left, e := store.Check(r.ctx, rec.Destination)
+			if e != nil && folderDeleted(lib.Paths, rec) {
+				left, e = nil, store.ForgetDeleted(rec.Destination)
+			}
+			if e != nil {
 				report.Errors = append(report.Errors, e.Error())
+			} else if len(left) == 0 {
+				forgotten[rec.LocalPath] = true
+				s.log.Info("theme folder was deleted; forgetting its themes", "destination", rec.ServerPath)
 			}
 			// Reading many themes in full can take hours, and the plugin may
 			// be stopped meanwhile.
@@ -1474,6 +1486,9 @@ func (s *Server) maintain(r *run, src *source, library string) {
 				saveStamps()
 				saved = time.Now()
 			}
+		}
+		if forgotten[rec.LocalPath] {
+			continue
 		}
 		switch {
 		case rec.Status == engine.Stale:
@@ -1490,7 +1505,39 @@ func (s *Server) maintain(r *run, src *source, library string) {
 		}
 	}
 	saveStamps()
-	s.checkDiscovery(r, src, library)
+	s.checkDiscovery(r, src, lib.ID)
+}
+
+// folderDeleted reports whether a record's folder was deleted rather than
+// being on a disk that is not mounted. The library folder must still exist,
+// and the nearest folder left above the deleted one must not be empty, as an
+// unused mount point is.
+func folderDeleted(roots []string, rec engine.Record) bool {
+	if _, err := os.Lstat(rec.LocalPath); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	root := ""
+	for _, r := range roots {
+		if destinations.Within(r, rec.ServerPath) && len(r) > len(root) {
+			root = r
+		}
+	}
+	// Path mappings keep the folders below a library folder.
+	below, err := filepath.Rel(root, rec.ServerPath)
+	local, ok := strings.CutSuffix(rec.LocalPath, string(filepath.Separator)+below)
+	if root == "" || err != nil || below == "." || !ok {
+		return false
+	}
+	if _, err := os.Lstat(local); err != nil {
+		return false
+	}
+	for dir := filepath.Dir(rec.LocalPath); destinations.Within(local, dir); dir = filepath.Dir(dir) {
+		entries, err := os.ReadDir(dir)
+		if !errors.Is(err, os.ErrNotExist) {
+			return err == nil && len(entries) > 0
+		}
+	}
+	return false
 }
 
 func discoveryBackoff(attempts int) time.Duration {
