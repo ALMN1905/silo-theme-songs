@@ -207,13 +207,22 @@ func ofOwner(r Record, dest destinations.Destination) bool {
 	return r.LibraryID == dest.LibraryID && r.LocalPath == dest.LocalPath && r.OwnerID == dest.OwnerID
 }
 
-// forget drops an owner's records. The caller holds e.mu.
+// forget drops an owner's records and notes what their files held. The caller holds e.mu.
 func (e *Engine) forget(dest destinations.Destination) error {
-	old := e.state.Records
-	e.state.Records = slices.DeleteFunc(slices.Clone(old), func(r Record) bool { return ofOwner(r, dest) })
+	old, notes := e.state.Records, e.state.Forgotten
+	var gone, left []Record
+	for _, r := range old {
+		if ofOwner(r, dest) {
+			gone = append(gone, r)
+		} else {
+			left = append(left, r)
+		}
+	}
+	e.rememberForgotten(gone)
+	e.state.Records = left
 	e.reindex()
 	if err := e.save(); err != nil {
-		e.state.Records = old
+		e.state.Records, e.state.Forgotten = old, notes
 		e.reindex()
 		return err
 	}

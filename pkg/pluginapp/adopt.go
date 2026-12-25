@@ -1,6 +1,7 @@
 package pluginapp
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,10 +59,48 @@ func savedTheme(name, file string, candidates []Candidate) engine.Theme {
 	return t
 }
 
-// recordsAt returns a folder's records, and in a preview also those a run
-// would make for its returned themes.
-func (r *run) recordsAt(src *source, path string) []engine.Record {
-	return append(src.engine.RecordsAt(path), r.returned[path]...)
+// recordsAt returns a folder's records. In a preview it adds those a run would
+// make for its returned themes, and leaves out those a run would forget.
+func (r *run) recordsAt(src *source, path string, readDir func(string) ([]os.DirEntry, error)) []engine.Record {
+	records := src.engine.RecordsAt(path)
+	if r.preview && replacedFolder(path, records, readDir) {
+		records = nil
+	}
+	return append(records, r.returned[path]...)
+}
+
+// replacedFolder reports whether a folder holds neither the owner marker nor
+// any recorded theme, so that a run forgets its records.
+func replacedFolder(path string, records []engine.Record, readDir func(string) ([]os.DirEntry, error)) bool {
+	if len(records) == 0 {
+		return false
+	}
+	entries, err := readDir(path)
+	if err != nil || slices.ContainsFunc(entries, func(f os.DirEntry) bool { return f.Name() == engine.OwnerMarker }) {
+		return false
+	}
+	entries, err = readDir(filepath.Join(path, "theme-music"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return !slices.ContainsFunc(entries, func(f os.DirEntry) bool {
+		return slices.ContainsFunc(records, func(r engine.Record) bool { return r.Filename == f.Name() })
+	})
+}
+
+// returned reports whether a source saved themes for these targets that are
+// back without their records, so that the item keeps that source.
+func returned(src *source, scan *destinations.Scan, targets []Target) bool {
+	for _, t := range targets {
+		dests, err := scan.Resolve(t.Season)
+		if err != nil {
+			continue // processTarget reports it
+		}
+		if slices.ContainsFunc(dests, func(d destinations.Destination) bool { return unrecorded(src, d, scan.ReadDir) != nil }) {
+			return true
+		}
+	}
+	return false
 }
 
 // adopt manages the themes again that the source saved in these folders before
@@ -86,7 +125,11 @@ func (s *Server) adopt(r *run, src *source, row Row, dests []destinations.Destin
 				out.Theme, out.Action, out.Reason = name, "would_adopt", "downloaded by this plugin before; a run manages it again"
 				r.report.add(out)
 				t := savedTheme(src.name, name, candidates)
-				r.returned[d.LocalPath] = append(r.returned[d.LocalPath], engine.Record{Destination: d, Provider: src.name, LibraryID: d.LibraryID, OwnerID: d.OwnerID, LocalPath: d.LocalPath, ServerPath: d.ServerPath, Fingerprint: d.Fingerprint, SourceID: t.SourceID, Audio: t.Audio, Filename: name, Status: engine.Discovered})
+				status := engine.Discovered
+				if src.engine.Edited(d, name) {
+					status = engine.Protected
+				}
+				r.returned[d.LocalPath] = append(r.returned[d.LocalPath], engine.Record{Destination: d, Provider: src.name, LibraryID: d.LibraryID, OwnerID: d.OwnerID, LocalPath: d.LocalPath, ServerPath: d.ServerPath, Fingerprint: d.Fingerprint, SourceID: t.SourceID, Audio: t.Audio, Filename: name, Status: status})
 			}
 			rest = append(rest, d)
 			continue
@@ -104,6 +147,9 @@ func (s *Server) adopt(r *run, src *source, row Row, dests []destinations.Destin
 		}
 		s.log.Info("managing existing themes again", "item", row.Item, "season", row.Season, "destination", d.ServerPath, "themes", len(records))
 		for _, rec := range records {
+			if rec.Status != engine.Published {
+				continue // edited, so it stays protected
+			}
 			// Silo usually lists them already; if not, later runs ask again.
 			if _, err := s.discovered(r, src, rec); err != nil {
 				r.report.Errors = append(r.report.Errors, err.Error())

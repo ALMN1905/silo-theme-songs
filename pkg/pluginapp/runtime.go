@@ -1032,8 +1032,10 @@ func (s *Server) processItem(r *run, inv siloapi.Inventory, item siloapi.Item, g
 	if slices.Contains(r.cfg.ExcludeItems, item.ID) || managesItem(r.deferred, item.ID) {
 		return
 	}
-	if targets := r.animeTargets[item.ID]; len(targets) > 0 && !managesItem(general, item.ID) {
-		claimed := managesItem(anime, item.ID)
+	// The seasons share one read of the series folder.
+	scan := r.cfg.Policy.Scan(inv, item)
+	if targets := r.animeTargets[item.ID]; len(targets) > 0 && !managesItem(general, item.ID) && (managesItem(anime, item.ID) || !returned(general, scan, []Target{{Item: item}})) {
+		claimed := managesItem(anime, item.ID) || returned(anime, scan, targets)
 		if !claimed {
 			claimed = true
 			if c, ok := anime.provider.(Claimer); ok {
@@ -1045,8 +1047,6 @@ func (s *Server) processItem(r *run, inv siloapi.Inventory, item siloapi.Item, g
 			}
 		}
 		if claimed {
-			// The seasons share one read of the series folder.
-			scan := r.cfg.Policy.Scan(inv, item)
 			for _, target := range targets {
 				s.processTarget(r, anime, scan, inv, item, target)
 			}
@@ -1054,7 +1054,7 @@ func (s *Server) processItem(r *run, inv siloapi.Inventory, item siloapi.Item, g
 		}
 	}
 	if item.Type == "movie" || item.Type == "series" {
-		s.processTarget(r, general, r.cfg.Policy.Scan(inv, item), inv, item, Target{Item: item})
+		s.processTarget(r, general, scan, inv, item, Target{Item: item})
 	}
 }
 
@@ -1151,7 +1151,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 	if src.anime && !redownload {
 		var records []engine.Record
 		for _, d := range dests {
-			records = append(records, r.recordsAt(src, d.LocalPath)...)
+			records = append(records, r.recordsAt(src, d.LocalPath, scan.ReadDir)...)
 		}
 		reportObsolete(report, records, dests, candidates)
 	}
@@ -1180,7 +1180,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 				continue
 			}
 			stableID := sourceID(candidate)
-			records := r.recordsAt(src, dest.LocalPath)
+			records := r.recordsAt(src, dest.LocalPath, scan.ReadDir)
 			// replaces says why a download replaces a managed theme.
 			replaces := ""
 			if !src.anime && changedSelection(records, dest, stableID) {
@@ -1377,7 +1377,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 // one. Protected, stale and unconfirmed themes are left alone. prove reads the
 // folder afresh before the first removal, as scan can be out of date.
 func (s *Server) removeMismatched(r *run, src *source, scan *destinations.Scan, item siloapi.Item, season int, dest destinations.Destination, candidates []Candidate, profile string, prove func() error) {
-	records := r.recordsAt(src, dest.LocalPath)
+	records := r.recordsAt(src, dest.LocalPath, scan.ReadDir)
 	wanted := map[string]bool{}
 	for _, c := range candidates {
 		if c.ID == "" {

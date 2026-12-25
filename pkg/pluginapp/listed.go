@@ -102,7 +102,7 @@ func (s *Server) unchanged(r *run, inv *siloapi.Inventory, sources []*source, kn
 			inv.Unmatched[item.ID] = append(inv.Unmatched[item.ID], siloapi.File{Path: path})
 		}
 		try := *r
-		try.preview, try.report = true, &Report{}
+		try.preview, try.report, try.returned = true, &Report{}, nil
 		s.processItem(&try, *inv, item, general, anime)
 		if !slices.ContainsFunc(try.report.Rows, needsRead) && len(try.report.Errors) == 0 {
 			kept[item.ID] = try.report.Rows
