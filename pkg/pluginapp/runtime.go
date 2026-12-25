@@ -636,6 +636,9 @@ type run struct {
 	animeTargets map[string][]Target
 	// dead holds the links whose video YouTube reported as gone.
 	dead *deadLinks
+	// returned holds, by folder, the records a run would make for themes
+	// that have none. Only previews use it.
+	returned map[string][]engine.Record
 }
 
 // extractionPaused explains a download skipped while the extractor circuit
@@ -1148,7 +1151,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 	if src.anime && !redownload {
 		var records []engine.Record
 		for _, d := range dests {
-			records = append(records, store.RecordsAt(d.LocalPath)...)
+			records = append(records, r.recordsAt(src, d.LocalPath)...)
 		}
 		reportObsolete(report, records, dests, candidates)
 	}
@@ -1177,7 +1180,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 				continue
 			}
 			stableID := sourceID(candidate)
-			records := store.RecordsAt(dest.LocalPath)
+			records := r.recordsAt(src, dest.LocalPath)
 			// replaces says why a download replaces a managed theme.
 			replaces := ""
 			if !src.anime && changedSelection(records, dest, stableID) {
@@ -1204,6 +1207,9 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 				}
 			}
 			if ok {
+				if len(r.returned[dest.LocalPath]) > 0 {
+					continue // listed as would_adopt
+				}
 				out.Action = string(old.Status)
 				if old.Status == engine.Published {
 					out.Action = "destination_unconfirmed"
@@ -1371,7 +1377,7 @@ func (s *Server) processTarget(r *run, src *source, scan *destinations.Scan, inv
 // one. Protected, stale and unconfirmed themes are left alone. prove reads the
 // folder afresh before the first removal, as scan can be out of date.
 func (s *Server) removeMismatched(r *run, src *source, scan *destinations.Scan, item siloapi.Item, season int, dest destinations.Destination, candidates []Candidate, profile string, prove func() error) {
-	records := src.engine.RecordsAt(dest.LocalPath)
+	records := r.recordsAt(src, dest.LocalPath)
 	wanted := map[string]bool{}
 	for _, c := range candidates {
 		if c.ID == "" {

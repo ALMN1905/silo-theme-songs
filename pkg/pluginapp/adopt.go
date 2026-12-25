@@ -58,6 +58,12 @@ func savedTheme(name, file string, candidates []Candidate) engine.Theme {
 	return t
 }
 
+// recordsAt returns a folder's records, and in a preview also those a run
+// would make for its returned themes.
+func (r *run) recordsAt(src *source, path string) []engine.Record {
+	return append(src.engine.RecordsAt(path), r.returned[path]...)
+}
+
 // adopt manages the themes again that the source saved in these folders before
 // their records were lost, such as on a disk that was away. It returns the
 // folders to go on with.
@@ -72,10 +78,17 @@ func (s *Server) adopt(r *run, src *source, row Row, dests []destinations.Destin
 		out := row
 		out.Destination = d.ServerPath
 		if r.preview {
+			// Go on as the run would once Silo lists these themes.
+			if r.returned == nil {
+				r.returned = map[string][]engine.Record{}
+			}
 			for _, name := range names {
 				out.Theme, out.Action, out.Reason = name, "would_adopt", "downloaded by this plugin before; a run manages it again"
 				r.report.add(out)
+				t := savedTheme(src.name, name, candidates)
+				r.returned[d.LocalPath] = append(r.returned[d.LocalPath], engine.Record{Destination: d, Provider: src.name, LibraryID: d.LibraryID, OwnerID: d.OwnerID, LocalPath: d.LocalPath, ServerPath: d.ServerPath, Fingerprint: d.Fingerprint, SourceID: t.SourceID, Audio: t.Audio, Filename: name, Status: engine.Discovered})
 			}
+			rest = append(rest, d)
 			continue
 		}
 		var themes []engine.Theme

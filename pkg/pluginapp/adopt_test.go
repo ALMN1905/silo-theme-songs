@@ -2,8 +2,10 @@ package pluginapp
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/crowquillx/silo-theme-songs/pkg/engine"
@@ -117,6 +119,14 @@ func TestReturnedThemeFollowsTheSettings(t *testing.T) {
 			if err := s.ConfigureLocal(ctx, cfg); err != nil {
 				t.Fatal(err)
 			}
+			planned := s.Execute(ctx, "preview", nil)
+			if redownload {
+				if !hasAction(planned.Rows, "would_download") || !hasAction(planned.Rows, "would_remove") {
+					t.Fatalf("%s: preview: %+v", change, planned)
+				}
+			} else if hasAction(planned.Rows, "would_download") || hasAction(planned.Rows, "selection_changed") != (change == "source") {
+				t.Fatalf("%s: preview: %+v", change, planned)
+			}
 			r := s.Execute(ctx, "sync", nil)
 			files := themeFiles(t, movie.dir)
 			if redownload {
@@ -200,5 +210,86 @@ func TestReturnedSeasonKeepsAllItsThemes(t *testing.T) {
 	}
 	if len(got) != 2 || got["animethemes-1-2"] != engine.Discovered || got["animethemes-1-23"] != engine.Discovered {
 		t.Fatalf("records %v", got)
+	}
+}
+
+// A dry run lists everything the real run does to a returned folder, and
+// leaves its records and files alone.
+func TestReturnedFolderPreviewMatchesTheRun(t *testing.T) {
+	ctx := context.Background()
+	op, ed, added := Candidate{ID: "animethemes-1-2", Title: "OP1", Extension: "ogg"}, Candidate{ID: "animethemes-1-23", Title: "ED1", Extension: "ogg"}, Candidate{ID: "animethemes-1-3", Title: "OP2", Extension: "ogg"}
+	for name, test := range map[string]struct {
+		candidates []Candidate
+		loudness   Loudness
+		redownload bool
+		preview    map[string]int
+		run        map[string]int
+	}{
+		"nothing changed": {
+			candidates: []Candidate{op, ed},
+			preview:    map[string]int{"would_adopt": 2},
+			run:        map[string]int{"discovered": 2},
+		},
+		"theme added": {
+			candidates: []Candidate{op, ed, added},
+			preview:    map[string]int{"would_adopt": 2, "would_download": 1},
+			run:        map[string]int{"discovered": 2, "downloaded": 1},
+		},
+		"theme deselected": {
+			candidates: []Candidate{op},
+			preview:    map[string]int{"would_adopt": 2, "operator_review": 1},
+			run:        map[string]int{"discovered": 1, "operator_review": 1},
+		},
+		"theme deselected with redownload": {
+			candidates: []Candidate{op}, redownload: true,
+			preview: map[string]int{"would_adopt": 2, "would_remove": 1},
+			run:     map[string]int{"discovered": 1, "removed": 1},
+		},
+		"volume changed with redownload": {
+			candidates: []Candidate{op, ed}, loudness: "-20", redownload: true,
+			preview: map[string]int{"would_adopt": 2, "would_download": 2, "would_remove": 2},
+			run:     map[string]int{"downloaded": 2, "removed": 2},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			silo := newFakeSilo(t, "series")
+			series := silo.addSeries("series:1", "Show", "100")
+			silo.addSeries("series:2", "Other", "200")
+			anime := &fakeProvider{claims: map[string]bool{"series:1": true, "series:2": true}, candidates: []Candidate{op, ed}, staged: stagedAudio(t)}
+			s, cfg := newTestServer(t, silo, &fakeProvider{}, anime)
+			if err := s.ConfigureLocal(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			s.Execute(ctx, "sync", nil)
+			away(t, s, silo, series)()
+			season := filepath.Join(series.dir, "Season 01")
+			old := themeFiles(t, season)
+
+			anime.candidates = test.candidates
+			cfg.ThemeLoudness, cfg.Redownload = test.loudness, ptr(test.redownload)
+			if err := s.ConfigureLocal(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			actions := func(r Report) map[string]int {
+				got := map[string]int{}
+				for _, row := range r.Rows {
+					if row.ItemID == "series:1" {
+						got[row.Action]++
+					}
+				}
+				return got
+			}
+			r := s.Execute(ctx, "preview", nil)
+			if got := actions(r); !maps.Equal(got, test.preview) {
+				t.Errorf("preview: %v, want %v: %+v", got, test.preview, r.Rows)
+			}
+			if s.anime.engine.Manages("series:1") || !slices.Equal(themeFiles(t, season), old) {
+				t.Error("the preview changed the folder or its records")
+			}
+			r = s.Execute(ctx, "sync", nil)
+			if got := actions(r); !maps.Equal(got, test.run) {
+				t.Errorf("run: %v, want %v: %+v", got, test.run, r.Rows)
+			}
+		})
 	}
 }
