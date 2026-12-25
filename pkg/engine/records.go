@@ -190,7 +190,7 @@ func (e *Engine) Recover(ctx context.Context) (int, error) {
 			// A changed file is now protected; anything else is retried.
 			if err != nil && e.state.Records[i].Status == Removing {
 				if !ReadFailed(err) {
-					return 0, err
+					return 0, errors.Join(unread, err)
 				}
 				unread = errors.Join(unread, err)
 			}
@@ -206,8 +206,12 @@ func (e *Engine) Recover(ctx context.Context) (int, error) {
 			return count, err
 		}
 		owner, unlock, err := lockOwner(ctx, r.LocalPath)
+		if ReadFailed(err) {
+			unread = errors.Join(unread, err)
+			continue
+		}
 		if err != nil {
-			return count, err
+			return count, errors.Join(unread, err)
 		}
 		err = verifyRecord(owner, r)
 		if err == nil {

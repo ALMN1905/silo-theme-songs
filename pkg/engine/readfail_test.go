@@ -189,3 +189,25 @@ func TestRecoverGoesOnAfterFailedRead(t *testing.T) {
 		})
 	}
 }
+
+// Neither does a folder that cannot be opened or locked.
+func TestRecoverGoesOnAfterUnreadableFolder(t *testing.T) {
+	e, d, r, stage, _ := themeWith(t, Pending)
+	other := d
+	other.LocalPath, other.ItemID, other.OwnerID = d.LocalPath+" 2", "item2", "item2"
+	if err := os.Mkdir(other.LocalPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Publish(context.Background(), other, "tmdb:456", "general-themerrdb-456-title.mp3", stage, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	e.state.Records[1].Status = Pending
+	// A name this long cannot be looked up, for root too.
+	e.state.Records[0].LocalPath = filepath.Join(filepath.Dir(d.LocalPath), strings.Repeat("x", 300))
+	e.reindex()
+	r.LocalPath = e.state.Records[0].LocalPath
+	n, err := e.Recover(context.Background())
+	if got := e.Records(); n != 1 || !errors.Is(err, syscall.ENAMETOOLONG) || got[0] != r || got[1].Status != Published {
+		t.Fatalf("n=%d err=%v records=%+v", n, err, got)
+	}
+}
